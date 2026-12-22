@@ -1,7 +1,7 @@
 package dev.gxlg.autoenchanter;
 
-import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.ItemEnchantmentsComponent;
+import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.screen.ScreenHandler;
@@ -42,7 +42,7 @@ public final class AutoSet {
     private static final String[] KINDS = {"helmet", "chestplate", "leggings", "boots"};
 
     static int level(ItemStack st, boolean stored, String id) {
-        ItemEnchantmentsComponent c = st.get(stored ? DataComponentTypes.STORED_ENCHANTMENTS : DataComponentTypes.ENCHANTMENTS);
+        ItemEnchantmentsComponent c = EnchantmentHelper.getEnchantments(st);
         if (c == null) return 0;
         for (var e : c.getEnchantmentEntries()) {
             String path = e.getKey().getKey().map(k -> k.getValue().getPath()).orElse("?");
@@ -52,7 +52,7 @@ public final class AutoSet {
     }
 
     static int count(ItemStack st, boolean stored) {
-        ItemEnchantmentsComponent c = st.get(stored ? DataComponentTypes.STORED_ENCHANTMENTS : DataComponentTypes.ENCHANTMENTS);
+        ItemEnchantmentsComponent c = EnchantmentHelper.getEnchantments(st);
         return c == null ? 0 : c.getEnchantmentEntries().size();
     }
 
