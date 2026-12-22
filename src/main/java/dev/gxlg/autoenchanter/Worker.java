@@ -318,6 +318,14 @@ public class Worker {
             BlockPos look = ((BlockHitResult) mc.crosshairTarget).getBlockPos();
             if (mc.world.getBlockState(look).isIn(BlockTags.ANVIL)) anvilPos = look;
         }
+        if (anvilPos == null && mc.world != null && mc.player != null) { // not looking at it: use the nearest anvil
+            double best = 6.0 * 6.0;
+            for (BlockPos pos : BlockPos.iterateOutwards(mc.player.getBlockPos(), 5, 4, 5)) {
+                if (!mc.world.getBlockState(pos).isIn(BlockTags.ANVIL)) continue;
+                double d = mc.player.getEyePos().squaredDistanceTo(net.minecraft.util.math.Vec3d.ofCenter(pos));
+                if (d < best) { best = d; anvilPos = pos.toImmutable(); }
+            }
+        }
         donePieces = 0;
         java.util.Arrays.fill(bucketMs, 0L);
         startMs = System.currentTimeMillis();
