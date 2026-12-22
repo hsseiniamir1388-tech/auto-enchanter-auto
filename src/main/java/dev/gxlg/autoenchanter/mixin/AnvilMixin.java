@@ -52,23 +52,27 @@ public abstract class AnvilMixin extends ForgingScreen<AnvilScreenHandler> {
 
     @Inject(at = @At("RETURN"), method = "drawInvalidRecipeArrow")
     private void drawInvalidRecipeArrow(DrawContext context, int xs, int ys, CallbackInfo info) {
-        boolean first = true;
-        for (int slot : Worker.getSelected()) {
-            int x = xs + handler.slots.get(slot).x;
-            int y = ys + handler.slots.get(slot).y;
-            context.fill(x, y, x + 16, y + 16, first ? Colors.BLUE : Colors.GREEN);
-            first = false;
-        }
+        try { // an error while drawing must never close the game
+            boolean first = true;
+            for (int slot : Worker.getSelected()) {
+                int x = xs + handler.slots.get(slot).x;
+                int y = ys + handler.slots.get(slot).y;
+                context.fill(x, y, x + 16, y + 16, first ? Colors.BLUE : Colors.GREEN);
+                first = false;
+            }
 
-        double progress = Worker.getProgress();
-        if (progress >= 0) {
-            context.fill(20, 41, 120, 43, 0xFF909090);
-            context.fill(20, 41, (int) Math.round(progress * 100 + 20), 43, Colors.GREEN);
-        }
+            double progress = Worker.getProgress();
+            if (progress >= 0) {
+                context.fill(20, 41, 120, 43, 0xFF909090);
+                context.fill(20, 41, (int) Math.round(progress * 100 + 20), 43, Colors.GREEN);
+            }
 
-        DataStructures.Shape shape = Worker.getShape();
-        if (shape != null) {
-            shape.draw(context, textRenderer, 10, 105, 128, 128);
+            DataStructures.Shape shape = Worker.getShape();
+            if (shape != null) {
+                shape.draw(context, textRenderer, 10, 105, 128, 128);
+            }
+        } catch (Throwable e) {
+            dev.gxlg.autoenchanter.AutoEnchanter.LOGGER.error("Drawing the anvil overlay failed", e);
         }
     }
 }

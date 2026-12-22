@@ -308,7 +308,7 @@ public class Worker {
         cancel();
     }
 
-    public static void autoStart() {
+    private static void autoStartInner() {
         auto = true;
         fetched = false;
         MinecraftClient mc = MinecraftClient.getInstance();
@@ -347,6 +347,40 @@ public class Worker {
         auto = false;
         fetched = false;
         showText(wasFetched ? "Could not assemble a set after fetching" : "All done", wasFetched ? Colors.RED : Colors.GREEN);
+    }
+
+    public static void tick() {
+        try {
+            tickInner();
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+
+    public static void autoStart() {
+        try {
+            autoStartInner();
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+
+    /** Any error in the auto part: stop it, put the reason in the chat and the log, but never crash the game. */
+    private static void fail(Throwable e) {
+        AutoEnchanter.LOGGER.error("Auto set failed", e);
+        try {
+            cancel();
+        } catch (Throwable ignored) {
+            auto = false;
+            state = State.UNSET;
+        }
+        ClientPlayerEntity p = MinecraftClient.getInstance().player;
+        if (p == null) return;
+        p.sendMessage(Text.literal("Auto set error: " + e.getClass().getName() + ": " + e.getMessage()).formatted(Formatting.RED), false);
+        StackTraceElement[] st = e.getStackTrace();
+        for (int i = 0; i < Math.min(4, st.length); i++) {
+            p.sendMessage(Text.literal("  at " + st[i]).formatted(Formatting.RED), false);
+        }
     }
 
     /** The anvil screen closed while auto was running: the anvil broke (open another one) or the player pressed ESC (stop). */
@@ -400,7 +434,7 @@ public class Worker {
         return true;
     }
 
-    public static void tick() {
+    private static void tickInner() {
         if (auto) bucketMs[Math.min(state.ordinal(), bucketMs.length - 1)] += 50;
         MinecraftClient mcl = MinecraftClient.getInstance();
         if (mcl.player == null) { // left the world: stop everything, do not resume by surprise later
