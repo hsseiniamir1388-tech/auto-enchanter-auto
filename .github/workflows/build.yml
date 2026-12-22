@@ -2,15 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [ "**" ]
-    paths:
-      - "src/**"
-      - "gradle.properties"
-      - "build.gradle"
-      - "MultiVersion"
-      - ".gitmodules"
-      - ".github/workflows/build.yml"
-    tags-ignore: [ "**" ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -21,7 +13,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.head_ref }}
           fetch-depth: 0
 
       - name: Setup Java
