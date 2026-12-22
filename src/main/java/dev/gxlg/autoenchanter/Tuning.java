@@ -33,7 +33,7 @@ public final class Tuning {
 
     // XP lever
     public static final int LEVER_RETRY_TICKS = 16;     // wait for the server before clicking again
-    public static final int XP_LOOKAHEAD_OPS = 1;
+    public static final int XP_LOOKAHEAD_OPS = 2;
     public static final int XP_MAX_LEVEL = 50;
     public static final int XP_CLOSE_TICKS = 3;         // was 8
     public static final int XP_SETTLE_TICKS = 5;        // after the lever, before counting orbs (was 10)

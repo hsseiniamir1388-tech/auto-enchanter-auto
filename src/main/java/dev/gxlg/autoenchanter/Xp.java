@@ -134,14 +134,6 @@ public final class Xp {
         return best;
     }
 
-    /** Turns toward the block; clicks it only once the head is on it. True = clicked. */
-    private static boolean use(MinecraftClient c, ClientPlayerEntity p, BlockPos pos) {
-        if (!Look.at(p, Vec3d.ofCenter(pos))) return false;
-        c.interactionManager.interactBlock(p, Hand.MAIN_HAND, new BlockHitResult(Vec3d.ofCenter(pos), Direction.UP, pos, false));
-        p.swingHand(Hand.MAIN_HAND);
-        return true;
-    }
-
     /** Middle of the lever's own hitbox. The middle of the block is usually empty air next to the lever. */
     private static Vec3d leverPoint(MinecraftClient c, BlockPos lever) {
         var shape = c.world.getBlockState(lever).getOutlineShape(c.world, lever);
@@ -230,7 +222,7 @@ public final class Xp {
             case OPEN_ANVIL -> {
                 BlockPos a = find(c, p, false);
                 if (a == null) return fail("XP: no anvil within reach");
-                if (!use(c, p, a)) return Result.RUN;
+                if (!Look.click(c, p, a)) return Look.missed > 100 ? fail("XP: cannot aim at the anvil") : Result.RUN;
                 Worker.noteAnvil(a);
                 phase = P.WAIT_ANVIL;
                 t = 0;

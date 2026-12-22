@@ -39,7 +39,7 @@ public final class AutoSet {
         };
     }
 
-    private static final String[] KINDS = {"helmet", "chestplate", "leggings", "boots"};
+    static final String[] KINDS = {"boots", "leggings", "chestplate", "helmet"}; // working order
 
     static int level(ItemStack st, boolean stored, String id) {
         ItemEnchantmentsComponent c = EnchantmentHelper.getEnchantments(st);
@@ -65,10 +65,10 @@ public final class AutoSet {
 
     /** Slot ids (armor piece first, then its books) of the next complete set, or null if there is none. */
     public static List<Integer> next(ScreenHandler h) {
-        for (int i = 3; i < h.slots.size(); i++) {
+        for (String wanted : KINDS) for (int i = 3; i < h.slots.size(); i++) {
             ItemStack piece = h.getSlot(i).getStack();
             String kind = kindOf(piece);
-            if (kind == null || count(piece, false) != 0) continue;
+            if (!wanted.equals(kind) || count(piece, false) != 0) continue;
             List<Integer> picked = new ArrayList<>();
             picked.add(i);
             Set<Integer> used = new HashSet<>();

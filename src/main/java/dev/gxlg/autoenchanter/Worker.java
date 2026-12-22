@@ -111,6 +111,7 @@ public class Worker {
     }
 
     public static void cancel() {
+        Walk.stop();
         Xp.emergencyOff();
         auto = false;
         autoDelay = 0;
@@ -314,6 +315,7 @@ public class Worker {
         MinecraftClient mc = MinecraftClient.getInstance();
         anvilPos = null;
         noScreen = 0;
+        if (mc.player != null) Walk.setHome(mc.player);
         if (mc.world != null && mc.crosshairTarget != null && mc.crosshairTarget.getType() == HitResult.Type.BLOCK) {
             BlockPos look = ((BlockHitResult) mc.crosshairTarget).getBlockPos();
             if (mc.world.getBlockState(look).isIn(BlockTags.ANVIL)) anvilPos = look;
@@ -326,6 +328,7 @@ public class Worker {
                 if (d < best) { best = d; anvilPos = pos.toImmutable(); }
             }
         }
+        Shulk.newRun();
         donePieces = 0;
         java.util.Arrays.fill(bucketMs, 0L);
         startMs = System.currentTimeMillis();

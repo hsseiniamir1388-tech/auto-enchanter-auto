@@ -35,22 +35,31 @@ public final class Shulk {
 
     private enum P { CLOSE, NEXT, WAIT_OPEN, WORK, WAIT_CLOSE, OPEN_ANVIL, WAIT_ANVIL }
 
+    private static final int RANGE = 12; // blocks from the starting spot
+    private static final double REACH_SQ = 3.5 * 3.5;
     private static P phase = P.CLOSE;
+    private static int want = 0; // index in AutoSet.KINDS: the armor kind being worked on
+    private static final java.util.Map<BlockPos, java.util.Set<String>> known = new java.util.HashMap<>(); // plain armor seen per box
+
+    static void newRun() {
+        want = 0;
+        known.clear();
+    }
     private static List<BlockPos> all = new ArrayList<>();
     private static ArrayDeque<BlockPos> queue = new ArrayDeque<>();
     private static String kind;
     private static int n, pass, t, cool, anvilTries;
     private static boolean depositing;
     private static DyeColor curColor;
+    private static BlockPos curBox;
     private static String error = "";
 
     public static String error() { return error; }
 
-    private static List<BlockPos> findBoxes(MinecraftClient c, ClientPlayerEntity p) {
+    private static List<BlockPos> findBoxes(MinecraftClient c, ClientPlayerEntity p, BlockPos center) {
         List<BlockPos> found = new ArrayList<>();
-        for (BlockPos pos : BlockPos.iterateOutwards(p.getBlockPos(), 5, 4, 5)) {
-            if (c.world.getBlockState(pos).isIn(BlockTags.SHULKER_BOXES)
-                && p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos)) <= 20.0) found.add(pos.toImmutable());
+        for (BlockPos pos : BlockPos.iterateOutwards(center, RANGE, 3, RANGE)) {
+            if (c.world.getBlockState(pos).isIn(BlockTags.SHULKER_BOXES)) found.add(pos.toImmutable());
         }
         found.sort(Comparator.comparingDouble(b -> p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(b))));
         return found;
@@ -64,7 +73,7 @@ public final class Shulk {
     public static List<String> describe(MinecraftClient c) {
         List<String> out = new ArrayList<>();
         if (c.player == null || c.world == null) return out;
-        for (BlockPos b : findBoxes(c, c.player)) {
+        for (BlockPos b : findBoxes(c, c.player, c.player.getBlockPos())) {
             DyeColor col = colorOf(c, b);
             out.add((col == null ? "plain" : col.name().toLowerCase()) + " shulker at " + b.toShortString());
         }
@@ -72,7 +81,7 @@ public final class Shulk {
     }
 
     public static boolean available(MinecraftClient c) {
-        return c.player != null && c.world != null && !findBoxes(c, c.player).isEmpty();
+        return c.player != null && c.world != null && !findBoxes(c, c.player, c.player.getBlockPos()).isEmpty();
     }
 
     public static void begin() {
@@ -127,14 +136,6 @@ public final class Shulk {
         return true;
     }
 
-    private static boolean use(MinecraftClient c, ClientPlayerEntity p, BlockPos pos) {
-        if (!Look.at(p, Vec3d.ofCenter(pos))) return false;
-        c.interactionManager.interactBlock(p, Hand.MAIN_HAND,
-            new BlockHitResult(Vec3d.ofCenter(pos).add(0, 0.5, 0), Direction.UP, pos, false));
-        p.swingHand(Hand.MAIN_HAND);
-        return true;
-    }
-
     private static Result fail(String why) {
         error = why;
         return Result.FAIL;
@@ -149,7 +150,8 @@ public final class Shulk {
     private static boolean relevant(MinecraftClient c, ClientPlayerEntity p, BlockPos pos) {
         DyeColor col = colorOf(c, pos);
         boolean plain = col == null || !AutoSet.STRICT_COLORS;
-        if (depositing || kind == null) return plain;
+        if (depositing) return plain;
+        if (kind == null) return plain && (!known.containsKey(pos) || known.get(pos).contains(AutoSet.KINDS[want]));
         if (plain && have(p, null) < n) return true;
         for (String s : AutoSet.recipe(kind)) {
             DyeColor want = AutoSet.bookColor(s.substring(0, s.indexOf(':')));
@@ -161,11 +163,12 @@ public final class Shulk {
     public static Result tick(MinecraftClient c) {
         ClientPlayerEntity p = c.player;
         if (p == null || c.world == null || c.interactionManager == null) return fail("Shulker: no world");
+        if (c.options.backKey.isPressed()) return fail("Stopped: you pressed the back key");
         switch (phase) {
             case CLOSE -> {
                 if (c.currentScreen != null) p.closeHandledScreen();
                 if (++t >= 8) {
-                    all = findBoxes(c, p);
+                    all = findBoxes(c, p, Walk.home() != null ? BlockPos.ofFloored(Walk.home()) : p.getBlockPos());
                     if (all.isEmpty()) return fail("Shulker: no shulker box within reach");
                     all.sort(Comparator.comparingInt(b -> colorOf(c, b) == null ? 0 : 1)); // plain boxes first (stable)
                     queue = new ArrayDeque<>(all);
@@ -188,7 +191,11 @@ public final class Shulk {
                         if (pass++ == 0) { queue = new ArrayDeque<>(all); return Result.RUN; }
                         return fail("Shulker: all plain boxes are full, no room for the finished pieces");
                     }
-                    if (kind == null) return Result.NONE;
+                    if (kind == null) {
+                        if (++want >= AutoSet.KINDS.length) return Result.NONE;
+                        queue = new ArrayDeque<>(all); // this armor is finished, on to the next one
+                        return Result.RUN;
+                    }
                     if (++pass >= 2) {
                         int m = have(p, null); // take what exists: a smaller last batch
                         for (String s : AutoSet.recipe(kind)) m = Math.min(m, have(p, s));
@@ -201,8 +208,18 @@ public final class Shulk {
                     queue = new ArrayDeque<>(all);
                     return Result.RUN;
                 }
+                double dist = p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos));
+                if (dist > REACH_SQ) {
+                    if (Walk.step(c, p, pos.getX() + 0.5, pos.getZ() + 0.5)) { queue.addFirst(pos); return Result.RUN; }
+                    if (dist > 4.4 * 4.4) { all.remove(pos); return Result.RUN; } // cannot get there
+                }
+                Walk.stop();
                 curColor = colorOf(c, pos);
-                if (!use(c, p, pos)) { queue.addFirst(pos); return Result.RUN; }
+                if (!Look.click(c, p, pos)) {
+                    if (Look.missed <= 100) queue.addFirst(pos); // after that: covered box, skip it
+                    return Result.RUN;
+                }
+                curBox = pos;
                 phase = P.WAIT_OPEN;
                 t = 0;
             }
@@ -229,6 +246,12 @@ public final class Shulk {
                     if (st.isEmpty()) boxFree++;
                     else if (AutoSet.kindOf(st) != null) boxKinds.add(AutoSet.kindOf(st));
                 }
+                java.util.Set<String> raw = new java.util.HashSet<>();
+                for (int i = 0; i < 27; i++) {
+                    ItemStack st = h.getSlot(i).getStack();
+                    if (AutoSet.kindOf(st) != null && AutoSet.count(st, false) == 0) raw.add(AutoSet.kindOf(st));
+                }
+                known.put(curBox, raw);
                 if (depositing) {
                     if (plain && boxFree > 0) {
                         // finished pieces only go into the box that already holds that kind of armor
@@ -242,7 +265,7 @@ public final class Shulk {
                         for (int i = 0; i < 27 && kind == null && plain; i++) {
                             ItemStack st = h.getSlot(i).getStack();
                             String k = AutoSet.kindOf(st);
-                            if (k != null && AutoSet.count(st, false) == 0) kind = k;
+                            if (AutoSet.KINDS[want].equals(k) && AutoSet.count(st, false) == 0) kind = k;
                         }
                         if (kind != null) {
                             n = Math.min(9, free(p) / 4);
@@ -271,6 +294,12 @@ public final class Shulk {
             }
             case OPEN_ANVIL -> {
                 if (c.currentScreen != null) { p.closeHandledScreen(); return Result.RUN; }
+                Vec3d home = Walk.home();
+                if (home != null && Math.hypot(home.x - p.getX(), home.z - p.getZ()) > 0.35) {
+                    if (!Walk.step(c, p, home.x, home.z)) return fail("Walk: cannot get back to the anvil spot");
+                    return Result.RUN;
+                }
+                Walk.stop();
                 BlockPos a = null;
                 double bd = 4.5 * 4.5;
                 for (BlockPos pos : BlockPos.iterateOutwards(p.getBlockPos(), 5, 4, 5)) {
@@ -279,7 +308,7 @@ public final class Shulk {
                     if (d <= bd) { bd = d; a = pos.toImmutable(); }
                 }
                 if (a == null) return fail("Shulker: no anvil within reach");
-                if (!use(c, p, a)) return Result.RUN;
+                if (!Look.click(c, p, a)) return Look.missed > 100 ? fail("Shulker: cannot aim at the anvil") : Result.RUN;
                 Worker.noteAnvil(a);
                 phase = P.WAIT_ANVIL;
                 t = 0;
