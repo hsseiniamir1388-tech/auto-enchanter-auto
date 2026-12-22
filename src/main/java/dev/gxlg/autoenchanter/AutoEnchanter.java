@@ -38,7 +38,7 @@ public class AutoEnchanter implements ClientModInitializer {
 						.then(ClientCommandManager.literal("shulkers").executes(ctx -> {
 							var lines = Shulk.describe(MinecraftClient.getInstance());
 							if (lines.isEmpty()) ctx.getSource().sendFeedback(Text.of("No shulker box within reach"));
-							for (String l : lines) ctx.getSource().sendFeedback(Text.of(l));
+							for (String line : lines) ctx.getSource().sendFeedback(Text.of(line));
 							return 0;
 						}))
 						.then(ClientCommandManager.literal("clearlever").executes(ctx -> {
