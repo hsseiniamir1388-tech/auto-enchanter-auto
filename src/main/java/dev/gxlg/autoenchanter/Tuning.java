@@ -19,7 +19,7 @@ public final class Tuning {
     // If the mod is ahead of that, it rests a little between pieces; if it is behind, it never rests.
     public static final int TARGET_MS_PER_PIECE = 7000;
     public static final int MAX_PACE_PAUSE_MS = 4000;
-    public static final float TURN_DEG_PER_TICK = 24.0f; // head turning speed
+    public static final float TURN_DEG_PER_TICK = 14.0f; // head turning speed
 
     // anvil
     public static final int ANVIL_STEP_TICKS = 2;       // between two clicks (was 5)

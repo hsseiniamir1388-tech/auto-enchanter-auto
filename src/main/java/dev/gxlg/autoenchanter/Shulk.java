@@ -268,6 +268,11 @@ public final class Shulk {
                             if (AutoSet.KINDS[want].equals(k) && AutoSet.count(st, false) == 0) kind = k;
                         }
                         if (kind != null) {
+                            // books come from the boxes in this armor box's own row first: nearest to it
+                            BlockPos armorBox = curBox;
+                            all.sort(Comparator.comparingDouble(b -> b.getSquaredDistance(armorBox)));
+                            queue = new ArrayDeque<>(all);
+                            queue.remove(armorBox);
                             n = Math.min(9, free(p) / 4);
                             if (n == 0) return fail("Shulker: the inventory is too full");
                         }
