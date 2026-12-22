@@ -183,7 +183,11 @@ public final class Shulk {
                 BlockPos pos = queue.poll();
                 while (pos != null && !relevant(c, p, pos)) pos = queue.poll();
                 if (pos == null) {
-                    if (depositing) return fail("Shulker: no box with armor and free room for the finished pieces");
+                    if (depositing) {
+                        // no box of the same armor kind has room: second round, any plain box with a free slot
+                        if (pass++ == 0) { queue = new ArrayDeque<>(all); return Result.RUN; }
+                        return fail("Shulker: all plain boxes are full, no room for the finished pieces");
+                    }
                     if (kind == null) return Result.NONE;
                     if (++pass >= 2) {
                         int m = have(p, null); // take what exists: a smaller last batch
@@ -230,7 +234,7 @@ public final class Shulk {
                         // finished pieces only go into the box that already holds that kind of armor
                         for (int i = 27; i < h.slots.size(); i++) {
                             ItemStack st = h.getSlot(i).getStack();
-                            if (finished(st) && boxKinds.contains(AutoSet.kindOf(st))) { click(c, p, h, i); return Result.RUN; }
+                            if (finished(st) && (pass > 0 || boxKinds.contains(AutoSet.kindOf(st)))) { click(c, p, h, i); return Result.RUN; }
                         }
                     }
                 } else {

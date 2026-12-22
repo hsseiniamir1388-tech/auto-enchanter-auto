@@ -500,6 +500,7 @@ public class Worker {
                 cancel();
                 player.sendMessage(Text.literal("No more plain armor in the shulker boxes").formatted(Formatting.GREEN), false);
             } else if (r == Shulk.Result.FAIL) {
+                summary("Stopped");
                 cancel();
                 player.sendMessage(Text.literal(Shulk.error()).formatted(Formatting.RED), false);
             }
