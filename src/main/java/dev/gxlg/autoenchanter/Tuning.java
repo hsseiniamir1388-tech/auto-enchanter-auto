@@ -17,9 +17,9 @@ public final class Tuning {
 
     // pace: aim for about this many milliseconds per armor piece (108 pieces x 10500 ms = about 19 minutes).
     // If the mod is ahead of that, it rests a little between pieces; if it is behind, it never rests.
-    public static final int TARGET_MS_PER_PIECE = 10500;
+    public static final int TARGET_MS_PER_PIECE = 7000;
     public static final int MAX_PACE_PAUSE_MS = 4000;
-    public static final float TURN_DEG_PER_TICK = 14.0f; // head turning speed
+    public static final float TURN_DEG_PER_TICK = 24.0f; // head turning speed
 
     // anvil
     public static final int ANVIL_STEP_TICKS = 2;       // between two clicks (was 5)
@@ -32,6 +32,7 @@ public final class Tuning {
     public static final int SHULK_CLICK_TICKS = 2;      // between two shift-clicks (was 4)
 
     // XP lever
+    public static final int LEVER_RETRY_TICKS = 16;     // wait for the server before clicking again
     public static final int XP_LOOKAHEAD_OPS = 1;
     public static final int XP_MAX_LEVEL = 50;
     public static final int XP_CLOSE_TICKS = 3;         // was 8

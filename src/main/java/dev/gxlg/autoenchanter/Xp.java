@@ -51,7 +51,7 @@ public final class Xp {
 
     public enum Result { RUN, DONE, FAIL }
 
-    private enum P { CLOSE, LEVER_ON, COLLECT, ABSORB, OPEN_ANVIL, WAIT_ANVIL }
+    private enum P { CLOSE, LEVER_ON, COLLECT, LEVER_OFF, ABSORB, OPEN_ANVIL, WAIT_ANVIL }
 
     private static P phase = P.CLOSE;
     private static int target, t, anvilTries;
@@ -77,7 +77,7 @@ public final class Xp {
         if (weOn && p != null && c.world != null && c.interactionManager != null) {
             BlockPos lever = find(c, p, true);
             if (lever != null && leverOn(c, lever)) {
-                c.interactionManager.interactBlock(p, Hand.MAIN_HAND, new BlockHitResult(Vec3d.ofCenter(lever), Direction.UP, lever, false));
+                c.interactionManager.interactBlock(p, Hand.MAIN_HAND, new BlockHitResult(leverPoint(c, lever), Direction.UP, lever, false));
                 p.swingHand(Hand.MAIN_HAND);
             }
         }
@@ -90,6 +90,7 @@ public final class Xp {
         phase = P.CLOSE;
         t = 0;
         anvilTries = 0;
+        missed = 0;
     }
 
     private static int points(int level) {
@@ -141,6 +142,28 @@ public final class Xp {
         return true;
     }
 
+    /** Middle of the lever's own hitbox. The middle of the block is usually empty air next to the lever. */
+    private static Vec3d leverPoint(MinecraftClient c, BlockPos lever) {
+        var shape = c.world.getBlockState(lever).getOutlineShape(c.world, lever);
+        return shape.isEmpty() ? Vec3d.ofCenter(lever) : shape.getBoundingBox().offset(lever).getCenter();
+    }
+
+    private static int missed = 0;
+
+    /** Turns to the lever and clicks it once the crosshair is on it, with the real hit point and side. */
+    private static boolean clickLever(MinecraftClient c, ClientPlayerEntity p, BlockPos lever) {
+        Look.at(p, leverPoint(c, lever));
+        if (!(p.raycast(4.5, 1.0f, false) instanceof BlockHitResult hit) || hit.getType() != net.minecraft.util.hit.HitResult.Type.BLOCK || !hit.getBlockPos().equals(lever)) {
+            missed++;
+            return false;
+        }
+        missed = 0;
+        c.interactionManager.interactBlock(p, Hand.MAIN_HAND, hit);
+        p.swingHand(Hand.MAIN_HAND);
+        AutoEnchanter.LOGGER.info("Lever click at {} (was {})", lever.toShortString(), leverOn(c, lever) ? "on" : "off");
+        return true;
+    }
+
     private static boolean leverOn(MinecraftClient c, BlockPos lever) {
         return c.world.getBlockState(lever).get(Properties.POWERED);
     }
@@ -163,24 +186,36 @@ public final class Xp {
                 lever = find(c, p, true);
                 if (lever == null) return fail(savedLever != null ? "XP: the saved lever is missing or too far from you (stand within 4 blocks)" : "XP: no lever within reach; look at it and use /autoenchanter setlever");
                 if (!leverOn(c, lever)) {
-                    if (!use(c, p, lever)) return Result.RUN;
+                    if (!clickLever(c, p, lever)) return missed > 60 ? fail("XP: cannot aim at the lever (something in the way?)") : Result.RUN;
                     weOn = true;
                 }
                 phase = P.COLLECT;
                 t = 0;
             }
             case COLLECT -> {
+                lever = find(c, p, true);
+                if (lever == null) return fail("XP: lost the lever");
+                Look.at(p, leverPoint(c, lever)); // stay aimed, so turning it off takes no time
                 if (++t < Tuning.XP_SETTLE_TICKS) return Result.RUN;
                 if (have(p) + orbs(c, p, false) >= points(target) + 2) {
-                    lever = find(c, p, true);
-                    if (lever != null && leverOn(c, lever)) {
-                        if (!use(c, p, lever)) return Result.RUN;
-                    }
+                    phase = P.LEVER_OFF;
+                    t = Tuning.LEVER_RETRY_TICKS; // click right away
+                    return tick(c);
+                }
+                if (t > 1200) return fail("XP: not enough XP arrived in 60 seconds");
+                // the "on" click never reached the server: click again
+                if (!leverOn(c, lever) && t % Tuning.LEVER_RETRY_TICKS == 0) clickLever(c, p, lever);
+            }
+            case LEVER_OFF -> {
+                lever = find(c, p, true);
+                if (lever == null) return fail("XP: lost the lever, check that the farm is off");
+                if (!leverOn(c, lever)) { // the server confirmed it
                     weOn = false;
                     phase = P.ABSORB;
                     t = 0;
-                } else if (t > 1200) {
-                    return fail("XP: not enough XP arrived in 60 seconds");
+                } else if (++t >= Tuning.LEVER_RETRY_TICKS) {
+                    if (clickLever(c, p, lever)) t = 0;
+                    else if (missed > 60) return fail("XP: cannot aim at the lever, turn the farm off by hand");
                 }
             }
             case ABSORB -> {
