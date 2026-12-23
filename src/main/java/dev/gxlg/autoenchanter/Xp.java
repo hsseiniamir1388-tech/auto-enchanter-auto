@@ -80,7 +80,7 @@ public final class Xp {
     }
 
     private static void leaveBottles(ClientPlayerEntity p) {
-        if (restoreSlot >= 0) p.getInventory().selectedSlot = restoreSlot;
+        if (restoreSlot >= 0) p.getInventory().setSelectedSlot(restoreSlot);
         restoreSlot = -1;
     }
 
@@ -246,7 +246,7 @@ public final class Xp {
             case BOTTLES -> {
                 // Bottles o' Enchanting in the inventory: throw them right here, no walking to the lever needed
                 if (c.currentScreen != null || p.currentScreenHandler != p.playerScreenHandler) { t = 0; return Result.RUN; } // wait until the anvil is fully closed
-                if (restoreSlot < 0) restoreSlot = p.getInventory().selectedSlot;
+                if (restoreSlot < 0) restoreSlot = p.getInventory().getSelectedSlot();
                 if (have(p) + orbs(c, p, false) >= points(target) + 2) { leaveBottles(p); phase = P.ABSORB; t = 0; return Result.RUN; }
                 int hot = bottleHotbar(p);
                 if (hot < 0) {
@@ -264,7 +264,7 @@ public final class Xp {
                     return Result.RUN;
                 }
                 if (t > 0) { t--; return Result.RUN; }
-                if (p.getInventory().selectedSlot != hot) { p.getInventory().selectedSlot = hot; t = 1; return Result.RUN; }
+                if (p.getInventory().getSelectedSlot() != hot) { p.getInventory().setSelectedSlot(hot); t = 1; return Result.RUN; }
                 c.interactionManager.interactItem(p, Hand.MAIN_HAND);
                 p.swingHand(Hand.MAIN_HAND);
                 t = Tuning.cadence(Tuning.BOTTLE_THROW_TICKS);
