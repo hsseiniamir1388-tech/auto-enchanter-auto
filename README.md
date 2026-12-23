@@ -3,7 +3,17 @@
 <img alt="Auto Enchanter Cover" src="https://github.com/user-attachments/assets/2347c1cd-98a1-4a75-bd8e-410b5a37f0a7" />
 <h3>Enchant items in the anvil automatically with minimal cost</h3>
 
-> **Fork with the Auto set button.** Press Auto set in the anvil: it fetches armor and books from nearby shulker boxes, combines them, gets XP from a nearby lever and puts finished armor back into an armor shulker. Use /autoenchanter setlever while looking at the XP lever. Shulker colours: plain = armor, yellow = Mending, white = Unbreaking, red = Protection, pink = Blast Protection (see AutoSet.java). /autoenchanter shulkers lists the boxes it sees. Edit AutoSet.java for the recipe.
+> **Fork with the Auto set button.** Press Auto set in the anvil: it fetches armor and books from nearby shulker boxes, combines them, gets XP from a nearby lever and puts finished armor back into the boxes.
+> - **Everything is found by content, not by colour.** Every box that is opened is remembered (which armor kinds and which recipe books it holds) and later rounds skip boxes that cannot help. The nearest lever in reach and the nearest anvil are used automatically; `/autoenchanter setlever` only pins a specific lever and `/autoenchanter shulkers` lists the boxes it sees.
+> - **Recipe in the config:** `config/auto-enchanter.json` (created on first start), format `"helmet": ["mending:1", "unbreaking:3", "protection:4"]` per armor kind. `"strictColors": true` switches the old colour rules back on (armor only from plain boxes, books by colour: yellow = Mending, white = Unbreaking, red = Protection, pink = Blast Protection); default is `false` = content only.
+> - **Partly enchanted armor** that already has finished recipe steps is completed with the missing books; raw armor works as before. Anything unusual is left untouched in the box.
+> - **Leftover books** are put back into a box that holds them before the next batch is fetched.
+> - **Starts only when you say so:** nothing runs or clicks on its own after joining a world. Press Auto set in the anvil to begin; the saved station is only used once you press it.
+> - **Safety on the lever:** a stop or a failed XP trip switches our lever off first; if the server does not confirm it off, it keeps checking and clicking (up to 20 times) instead of assuming one click was enough.
+> - **Your input wins:** touching WASD, space, shift, E, Q, Esc or a mouse button while Auto set runs stops it at once (the mod's own walking never triggers this).
+> - **Walking:** it tries the direct way first; only when a block is in the way does a small A* search plan a row of floor spots around walls, up single blocks (hops) and down ledges. A spot is only used when it is within the real reach of the box or lever from there. If another player or mob stands right in the way, it waits about a second before pushing through.
+> - **Retries:** a failed shulker or XP trip is tried up to two more times before stopping. A missing item, a missing anvil result, a lever that will not stay off, an unreachable box or a blocked walk never hangs silently: each has a short watchdog and stops with a clear reason (or skips that box and goes on). The standing spot and the anvil are remembered in `config/auto-enchanter-spot.txt`, so the next session finds the station again.
+> - **Stop button:** press <kbd>End</kbd> or <kbd>Numpad 6</kbd> at any time, even with the anvil screen open; it closes the screen, turns the lever off if it was on, releases the movement keys and stops everything. `/autoenchanter cancel` and the Cancel button in the anvil do the same.
 
 > [!WARNING]
 > The mod is still not fully developed. You may experience instability, crashes or lags.

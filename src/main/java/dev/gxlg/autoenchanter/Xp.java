@@ -22,6 +22,7 @@ public final class Xp {
     private Xp() {}
 
     private static BlockPos savedLever = null;
+    private static BlockPos activeLever = null; // the lever we actually switched on in this run
     private static boolean weOn = false; // we turned the lever on and have not turned it off yet
 
     private static java.nio.file.Path file() {
@@ -54,7 +55,7 @@ public final class Xp {
     private enum P { CLOSE, LEVER_ON, COLLECT, LEVER_OFF, ABSORB, OPEN_ANVIL, WAIT_ANVIL }
 
     private static P phase = P.CLOSE;
-    private static int target, t, anvilTries;
+    private static int target, t, anvilTries, offTries;
     private static String error = "";
 
     public static String error() { return error; }
@@ -70,18 +71,52 @@ public final class Xp {
 
     private static boolean reopenOnly = false;
 
+    private static BlockPos wantOff = null; // a lever of ours that may still be running after a stop
+    private static int offWait = 0, offClicks = 0;
+
     /** Safety: if the lever is still on because of us (cancel, error, disconnect), turn it off so XP is not wasted. */
     public static void emergencyOff() {
         MinecraftClient c = MinecraftClient.getInstance();
         ClientPlayerEntity p = c.player;
         if (weOn && p != null && c.world != null && c.interactionManager != null) {
-            BlockPos lever = find(c, p, true);
-            if (lever != null && leverOn(c, lever)) {
+            // only a lever we know for sure is ours, never a random one that happens to be nearby
+            BlockPos lever = activeLever != null ? activeLever : savedLever;
+            boolean near = lever != null && c.world.getBlockState(lever).isOf(Blocks.LEVER)
+                && p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(lever)) <= 4.5 * 4.5;
+            if (near && leverOn(c, lever)) {
                 c.interactionManager.interactBlock(p, Hand.MAIN_HAND, new BlockHitResult(leverPoint(c, lever), Direction.UP, lever, false));
                 p.swingHand(Hand.MAIN_HAND);
+                wantOff = lever; // one click is not proof: guard() keeps checking until the lever really is off
+                offWait = 0;
+                offClicks = 1;
             }
         }
         weOn = false;
+        activeLever = null;
+    }
+
+    /** Called every tick: if a stop or an error left a lever of ours still running, click it until the server shows it off. */
+    public static void guard() {
+        if (wantOff == null) return;
+        MinecraftClient c = MinecraftClient.getInstance();
+        ClientPlayerEntity p = c.player;
+        if (p == null || c.world == null || c.interactionManager == null || !c.world.getBlockState(wantOff).isOf(Blocks.LEVER)) { wantOff = null; return; }
+        if (!leverOn(c, wantOff)) { wantOff = null; offWait = 0; offClicks = 0; return; } // confirmed off
+        if (p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(wantOff)) > 4.5 * 4.5 || offClicks >= 20) { wantOff = null; return; } // out of reach: nothing more we can do
+        if (++offWait < 10) return; // give the server time to show the last click
+        offWait = 0;
+        c.interactionManager.interactBlock(p, Hand.MAIN_HAND, new BlockHitResult(leverPoint(c, wantOff), Direction.UP, wantOff, false));
+        p.swingHand(Hand.MAIN_HAND);
+        offClicks++;
+    }
+
+    /** Try the same XP trip again after a failure (lag, lever not noticed): keeps the target. */
+    public static void resume() {
+        phase = P.CLOSE;
+        t = 0;
+        anvilTries = 0;
+        offTries = 0;
+        missed = 0;
     }
 
     public static void begin(int levels) {
@@ -90,6 +125,7 @@ public final class Xp {
         phase = P.CLOSE;
         t = 0;
         anvilTries = 0;
+        offTries = 0;
         missed = 0;
     }
 
@@ -118,10 +154,10 @@ public final class Xp {
     }
 
     private static BlockPos find(MinecraftClient c, ClientPlayerEntity p, boolean lever) {
-        if (lever && savedLever != null) {
+        if (lever && savedLever != null) { // saved lever first; if it is out of reach, fall back to the nearest one
             boolean ok = c.world.getBlockState(savedLever).isOf(Blocks.LEVER)
                 && p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(savedLever)) <= 4.5 * 4.5;
-            return ok ? savedLever : null;
+            if (ok) return savedLever;
         }
         BlockPos best = null;
         double bd = 4.5 * 4.5;
@@ -180,6 +216,10 @@ public final class Xp {
                 if (!leverOn(c, lever)) {
                     if (!clickLever(c, p, lever)) return missed > 60 ? fail("XP: cannot aim at the lever (something in the way?)") : Result.RUN;
                     weOn = true;
+                    activeLever = lever;
+                    wantOff = null; // it is running on purpose now
+                    offWait = 0;
+                    offClicks = 0;
                 }
                 phase = P.COLLECT;
                 t = 0;
@@ -190,6 +230,7 @@ public final class Xp {
                 Look.at(p, leverPoint(c, lever)); // stay aimed, so turning it off takes no time
                 if (++t < Tuning.XP_SETTLE_TICKS) return Result.RUN;
                 if (have(p) + orbs(c, p, false) >= points(target) + 2) {
+                    offTries = 0;
                     phase = P.LEVER_OFF;
                     t = Tuning.LEVER_RETRY_TICKS; // click right away
                     return tick(c);
@@ -203,11 +244,15 @@ public final class Xp {
                 if (lever == null) return fail("XP: lost the lever, check that the farm is off");
                 if (!leverOn(c, lever)) { // the server confirmed it
                     weOn = false;
+                    activeLever = null;
+                    wantOff = null;
                     phase = P.ABSORB;
                     t = 0;
                 } else if (++t >= Tuning.LEVER_RETRY_TICKS) {
-                    if (clickLever(c, p, lever)) t = 0;
-                    else if (missed > 60) return fail("XP: cannot aim at the lever, turn the farm off by hand");
+                    if (clickLever(c, p, lever)) {
+                        t = 0;
+                        if (++offTries > 6) return fail("XP: the lever does not stay off, check the farm by hand");
+                    } else if (missed > 60) return fail("XP: cannot aim at the lever, turn the farm off by hand");
                 }
             }
             case ABSORB -> {

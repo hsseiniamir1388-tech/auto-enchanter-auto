@@ -5,27 +5,30 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.AnvilScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.ShulkerBoxScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.DyeColor;
-import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * Shulker boxes within reach are found by their content, not their colour.
- * 1) finished (enchanted) armor in the inventory goes into a box that holds armor
- * 2) the first box with plain armor decides the kind; up to 9 pieces plus 9 of each needed book are taken
+ * Shulker boxes within reach are found by their content, not their colour: every box that gets opened is
+ * remembered (which usable armor kinds and which recipe books it holds), so later rounds skip boxes that
+ * cannot help.
+ * 1) finished (enchanted) armor and books left over from earlier pieces go back into the boxes
+ * 2) the first box with a usable armor piece decides the kind; up to 9 pieces plus 9 of each needed book are taken
  * 3) the anvil is opened again
  */
 public final class Shulk {
@@ -39,11 +42,13 @@ public final class Shulk {
     private static final double REACH_SQ = 3.5 * 3.5;
     private static P phase = P.CLOSE;
     private static int want = 0; // index in AutoSet.KINDS: the armor kind being worked on
-    private static final java.util.Map<BlockPos, java.util.Set<String>> known = new java.util.HashMap<>(); // plain armor seen per box
+    private static final Map<BlockPos, Set<String>> known = new HashMap<>(); // armor kinds (usable pieces) seen per box
+    private static final Map<BlockPos, Set<String>> seenBooks = new HashMap<>(); // recipe book specs seen per box
 
     static void newRun() {
         want = 0;
         known.clear();
+        seenBooks.clear();
     }
     private static List<BlockPos> all = new ArrayList<>();
     private static ArrayDeque<BlockPos> queue = new ArrayDeque<>();
@@ -91,17 +96,25 @@ public final class Shulk {
         pass = 0;
         t = 0;
         anvilTries = 0;
+        Walk.resetFailures();
         MinecraftClient c = MinecraftClient.getInstance();
-        depositing = c.player != null && finishedArmor(c.player) > 0;
+        depositing = c.player != null && (finishedArmor(c.player) > 0 || leftovers(c.player) > 0);
     }
 
     private static boolean finished(ItemStack st) {
-        return AutoSet.kindOf(st) != null && AutoSet.count(st, false) > 0;
+        return AutoSet.complete(st);
     }
 
     private static int finishedArmor(ClientPlayerEntity p) {
         int k = 0;
         for (int i = 0; i < 36; i++) if (finished(p.getInventory().getStack(i))) k++;
+        return k;
+    }
+
+    /** Recipe books in the inventory that no running piece needs (they are only taken when starting a batch). */
+    private static int leftovers(ClientPlayerEntity p) {
+        int k = 0;
+        for (int i = 0; i < 36; i++) if (AutoSet.bookSpec(p.getInventory().getStack(i)) != null) k++;
         return k;
     }
 
@@ -111,14 +124,13 @@ public final class Shulk {
         return k;
     }
 
+    /** A piece of the kind being worked on that can still be enchanted (raw, or partly enchanted by a finished step). */
     private static boolean isPiece(ItemStack st) {
-        return kind != null && kind.equals(AutoSet.kindOf(st)) && AutoSet.count(st, false) == 0;
+        return kind != null && kind.equals(AutoSet.kindOf(st)) && AutoSet.usablePiece(st);
     }
 
     private static boolean isBook(ItemStack st, String spec) {
-        String id = spec.substring(0, spec.indexOf(':'));
-        int lvl = Integer.parseInt(spec.substring(spec.indexOf(':') + 1));
-        return st.isOf(Items.ENCHANTED_BOOK) && AutoSet.count(st, true) == 1 && AutoSet.level(st, true, id) == lvl;
+        return spec.equals(AutoSet.bookSpec(st));
     }
 
     private static int have(ClientPlayerEntity p, String spec) {
@@ -143,19 +155,22 @@ public final class Shulk {
 
     private static void click(MinecraftClient c, ClientPlayerEntity p, ScreenHandler h, int slot) {
         c.interactionManager.clickSlot(h.syncId, slot, 0, SlotActionType.QUICK_MOVE, p);
-        cool = Tuning.jit(Tuning.SHULK_CLICK_TICKS);
+        cool = Tuning.cadence(Tuning.SHULK_CLICK_TICKS);
     }
 
     /** Is it worth opening this box now? Saves a lot of time when there are many boxes. */
     private static boolean relevant(MinecraftClient c, ClientPlayerEntity p, BlockPos pos) {
+        Set<String> kinds = known.get(pos); // null = never opened in this run
+        Set<String> books = seenBooks.get(pos);
         DyeColor col = colorOf(c, pos);
-        boolean plain = col == null || !AutoSet.STRICT_COLORS;
+        boolean plain = col == null || !Config.STRICT_COLORS; // with strictColors off, boxes are judged only by content
         if (depositing) return plain;
-        if (kind == null) return plain && (!known.containsKey(pos) || known.get(pos).contains(AutoSet.KINDS[want]));
-        if (plain && have(p, null) < n) return true;
+        if (kind == null) return plain && (kinds == null || kinds.contains(AutoSet.KINDS[want]));
+        if (plain && have(p, null) < n && (kinds == null || kinds.contains(kind))) return true;
         for (String s : AutoSet.recipe(kind)) {
-            DyeColor want = AutoSet.bookColor(s.substring(0, s.indexOf(':')));
-            if (have(p, s) < n && (!AutoSet.STRICT_COLORS || want == null || col == want)) return true;
+            DyeColor want = Config.STRICT_COLORS ? AutoSet.bookColor(AutoSet.id(s)) : null;
+            if (want != null && col != want) continue;
+            if (have(p, s) < n && (books == null || books.contains(s))) return true;
         }
         return false;
     }
@@ -170,14 +185,13 @@ public final class Shulk {
                 if (++t >= 8) {
                     all = findBoxes(c, p, Walk.home() != null ? BlockPos.ofFloored(Walk.home()) : p.getBlockPos());
                     if (all.isEmpty()) return fail("Shulker: no shulker box within reach");
-                    all.sort(Comparator.comparingInt(b -> colorOf(c, b) == null ? 0 : 1)); // plain boxes first (stable)
                     queue = new ArrayDeque<>(all);
                     phase = P.NEXT;
                 }
             }
             case NEXT -> {
                 if (c.currentScreen != null) { p.closeHandledScreen(); return Result.RUN; }
-                if (depositing && finishedArmor(p) == 0) {
+                if (depositing && finishedArmor(p) == 0 && leftovers(p) == 0) {
                     depositing = false;
                     queue = new ArrayDeque<>(all);
                     pass = 0;
@@ -187,9 +201,11 @@ public final class Shulk {
                 while (pos != null && !relevant(c, p, pos)) pos = queue.poll();
                 if (pos == null) {
                     if (depositing) {
-                        // no box of the same armor kind has room: second round, any plain box with a free slot
+                        // no box of the same armor kind has room: second round, any box with a free slot
                         if (pass++ == 0) { queue = new ArrayDeque<>(all); return Result.RUN; }
-                        return fail("Shulker: all plain boxes are full, no room for the finished pieces");
+                        return fail(Config.STRICT_COLORS
+                            ? "Shulker: no plain shulker box has room for the finished pieces"
+                            : "Shulker: all boxes are full, no room for the finished pieces");
                     }
                     if (kind == null) {
                         if (++want >= AutoSet.KINDS.length) return Result.NONE;
@@ -210,8 +226,13 @@ public final class Shulk {
                 }
                 double dist = p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos));
                 if (dist > REACH_SQ) {
-                    if (Walk.step(c, p, pos.getX() + 0.5, pos.getZ() + 0.5)) { queue.addFirst(pos); return Result.RUN; }
-                    if (dist > 4.4 * 4.4) { all.remove(pos); return Result.RUN; } // cannot get there
+                    double dy = p.getEyeY() - (pos.getY() + 0.5); // stay aimed a little inside the reach, so the click cannot miss
+                    double r2 = 3.1 * 3.1 - dy * dy;
+                    if (r2 < 0.3) { all.remove(pos); return Result.RUN; } // too far above or below to ever use from here
+                    double reach = Math.max(0.35, Math.sqrt(r2) - 0.45);
+                    if (Walk.step(c, p, pos.getX() + 0.5, pos.getZ() + 0.5, reach)) { queue.addFirst(pos); return Result.RUN; }
+                    all.remove(pos); // no walkable way to it: leave this box out instead of trying it forever
+                    return Result.RUN;
                 }
                 Walk.stop();
                 curColor = colorOf(c, pos);
@@ -238,37 +259,46 @@ public final class Shulk {
                 }
                 if (--cool > 0) return Result.RUN;
                 ScreenHandler h = p.currentScreenHandler;
-                boolean plain = curColor == null || !AutoSet.STRICT_COLORS;
+                boolean plain = curColor == null || !Config.STRICT_COLORS;
                 int boxFree = 0;
-                java.util.Set<String> boxKinds = new java.util.HashSet<>();
+                Set<String> boxKinds = new HashSet<>(); // armor kinds in the box (any state)
+                Set<String> usable = new HashSet<>(); // armor kinds with a piece that can still be enchanted
+                Set<String> boxBooks = new HashSet<>(); // recipe book specs in the box
                 for (int i = 0; i < 27; i++) {
                     ItemStack st = h.getSlot(i).getStack();
-                    if (st.isEmpty()) boxFree++;
-                    else if (AutoSet.kindOf(st) != null) boxKinds.add(AutoSet.kindOf(st));
+                    if (st.isEmpty()) { boxFree++; continue; }
+                    String k = AutoSet.kindOf(st);
+                    if (k != null) {
+                        boxKinds.add(k);
+                        if (AutoSet.usablePiece(st)) usable.add(k);
+                    }
+                    String spec = AutoSet.bookSpec(st);
+                    if (spec != null) boxBooks.add(spec);
                 }
-                java.util.Set<String> raw = new java.util.HashSet<>();
-                for (int i = 0; i < 27; i++) {
-                    ItemStack st = h.getSlot(i).getStack();
-                    if (AutoSet.kindOf(st) != null && AutoSet.count(st, false) == 0) raw.add(AutoSet.kindOf(st));
-                }
-                known.put(curBox, raw);
+                known.put(curBox, usable);
+                seenBooks.put(curBox, boxBooks);
                 if (depositing) {
                     if (plain && boxFree > 0) {
-                        // finished pieces only go into the box that already holds that kind of armor
+                        // finished pieces go into the box that already holds that kind of armor; any box with room in the second round
                         for (int i = 27; i < h.slots.size(); i++) {
                             ItemStack st = h.getSlot(i).getStack();
                             if (finished(st) && (pass > 0 || boxKinds.contains(AutoSet.kindOf(st)))) { click(c, p, h, i); return Result.RUN; }
                         }
+                        // books left over from earlier pieces go back into a box that holds that book, or any box with room
+                        for (int i = 27; i < h.slots.size(); i++) {
+                            ItemStack st = h.getSlot(i).getStack();
+                            String spec = AutoSet.bookSpec(st);
+                            if (spec != null && (pass > 0 || boxBooks.contains(spec))) { click(c, p, h, i); return Result.RUN; }
+                        }
                     }
                 } else {
                     if (kind == null) {
-                        for (int i = 0; i < 27 && kind == null && plain; i++) {
+                        for (int i = 0; i < 27 && kind == null; i++) {
                             ItemStack st = h.getSlot(i).getStack();
-                            String k = AutoSet.kindOf(st);
-                            if (AutoSet.KINDS[want].equals(k) && AutoSet.count(st, false) == 0) kind = k;
+                            if (AutoSet.KINDS[want].equals(AutoSet.kindOf(st)) && AutoSet.usablePiece(st)) kind = AutoSet.KINDS[want];
                         }
                         if (kind != null) {
-                            // books come from the boxes in this armor box's own row first: nearest to it
+                            // books come from the boxes nearest to this armor box first
                             BlockPos armorBox = curBox;
                             all.sort(Comparator.comparingDouble(b -> b.getSquaredDistance(armorBox)));
                             queue = new ArrayDeque<>(all);
@@ -283,8 +313,8 @@ public final class Shulk {
                             if (st.isEmpty()) continue;
                             boolean take = plain && isPiece(st) && have(p, null) < n;
                             for (String s : AutoSet.recipe(kind)) {
-                                DyeColor want = AutoSet.bookColor(s.substring(0, s.indexOf(':')));
-                                boolean colorOk = !AutoSet.STRICT_COLORS || want == null || curColor == want;
+                                DyeColor want = Config.STRICT_COLORS ? AutoSet.bookColor(AutoSet.id(s)) : null;
+                                boolean colorOk = want == null || curColor == want;
                                 take |= colorOk && isBook(st, s) && have(p, s) < n;
                             }
                             if (take && free(p) > 0) { click(c, p, h, i); return Result.RUN; }

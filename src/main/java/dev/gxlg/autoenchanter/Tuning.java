@@ -15,11 +15,19 @@ public final class Tuning {
         return Math.max(1, base + (int) Math.round(base * (java.util.concurrent.ThreadLocalRandom.current().nextDouble() * 0.7 - 0.25)));
     }
 
+    private static double drift = 0;
+
+    /** Roughly the same average as jit(), but the tempo wanders in short runs (quick streaks, then easing off). */
+    public static int cadence(int base) {
+        drift += (RNG.nextDouble() - 0.5) * 0.9 - drift * 0.35;
+        double v = Math.max(-0.35, Math.min(0.7, drift + (RNG.nextDouble() * 0.5 - 0.2)));
+        return Math.max(1, (int) Math.round(base * (1.0 + v)));
+    }
+
     // pace: aim for about this many milliseconds per armor piece (108 pieces x 10500 ms = about 19 minutes).
     // If the mod is ahead of that, it rests a little between pieces; if it is behind, it never rests.
     public static final int TARGET_MS_PER_PIECE = 7000;
     public static final int MAX_PACE_PAUSE_MS = 4000;
-    public static final float TURN_DEG_PER_TICK = 14.0f; // head turning speed
 
     // anvil
     public static final int ANVIL_STEP_TICKS = 2;       // between two clicks (was 5)

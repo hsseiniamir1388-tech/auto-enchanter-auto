@@ -18,6 +18,7 @@ import net.minecraft.text.Style;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
@@ -116,6 +117,9 @@ public class Worker {
         auto = false;
         autoDelay = 0;
         fetched = false;
+        retries = 0;
+        retryWait = 0;
+        waitTicks = 0;
         if (search != null) {
             search.cancel();
             search = null;
@@ -275,6 +279,7 @@ public class Worker {
         opid = 0;
         sopid = 0;
         timer = 0;
+        waitTicks = 0;
     }
 
     public static void start() {
@@ -315,19 +320,26 @@ public class Worker {
         MinecraftClient mc = MinecraftClient.getInstance();
         anvilPos = null;
         noScreen = 0;
-        if (mc.player != null) Walk.setHome(mc.player);
+        retries = 0;
+        retryWait = 0;
+        if (mc.player != null) {
+            Vec3d spot = Walk.savedSpot(mc.player); // the station of an earlier session, if we still stand there
+            Walk.setHome(spot != null ? spot : new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ()));
+        }
         if (mc.world != null && mc.crosshairTarget != null && mc.crosshairTarget.getType() == HitResult.Type.BLOCK) {
             BlockPos look = ((BlockHitResult) mc.crosshairTarget).getBlockPos();
             if (mc.world.getBlockState(look).isIn(BlockTags.ANVIL)) anvilPos = look;
         }
+        if (anvilPos == null && mc.player != null) anvilPos = Walk.savedAnvil(mc.player);
         if (anvilPos == null && mc.world != null && mc.player != null) { // not looking at it: use the nearest anvil
             double best = 6.0 * 6.0;
             for (BlockPos pos : BlockPos.iterateOutwards(mc.player.getBlockPos(), 5, 4, 5)) {
                 if (!mc.world.getBlockState(pos).isIn(BlockTags.ANVIL)) continue;
-                double d = mc.player.getEyePos().squaredDistanceTo(net.minecraft.util.math.Vec3d.ofCenter(pos));
+                double d = mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos));
                 if (d < best) { best = d; anvilPos = pos.toImmutable(); }
             }
         }
+        if (anvilPos != null) Walk.remember(Walk.home(), anvilPos);
         Shulk.newRun();
         donePieces = 0;
         java.util.Arrays.fill(bucketMs, 0L);
@@ -354,10 +366,56 @@ public class Worker {
 
     public static void tick() {
         try {
+            boolean down = AutoEnchanter.stopKeyDown();
+            boolean tapped = down && !stopHeld;
+            stopHeld = down;
+            if (tapped && (auto || state != State.UNSET || !selected.isEmpty())) {
+                boolean wasRunning = auto || state == State.XP || state == State.SHULK;
+                if (wasRunning) summary("Stopped");
+                cancel();
+                ClientPlayerEntity p = MinecraftClient.getInstance().player;
+                if (p != null) p.sendMessage(Text.literal("Auto set stopped").formatted(Formatting.AQUA), false);
+                return;
+            }
+            if (auto && AutoEnchanter.userInput()) { // the player took over: step back at once
+                summary("Stopped");
+                cancel();
+                ClientPlayerEntity p = MinecraftClient.getInstance().player;
+                if (p != null) p.sendMessage(Text.literal("Auto set stopped (your input)").formatted(Formatting.AQUA), false);
+                return;
+            }
+            Xp.guard(); // if a stop left a lever of ours on, keep clicking until it is really off
             tickInner();
         } catch (Throwable e) {
             fail(e);
         }
+    }
+
+    private static boolean stopHeld = false;
+    private static int retries = 0;   // automatic second tries after a recoverable failure
+    private static int retryWait = 0;
+
+    /** A failed shulker trip is simply started again a few times (lag, a box that did not open, a full inventory). */
+    private static boolean retryShulk() {
+        if (!auto || retries >= 2 || Shulk.error().startsWith("Stopped")) return false;
+        retries++;
+        retryWait = Tuning.jit(60);
+        Shulk.begin();
+        AutoEnchanter.LOGGER.warn("Shulker trip failed ({}), trying again", Shulk.error());
+        if (textDisplay != null) showText("Shulker boxes: trying again...", Colors.YELLOW);
+        return true;
+    }
+
+    /** A failed XP trip: switch our lever off first, wait, then start over. At most twice. */
+    private static boolean retryXp() {
+        if (!auto || retries >= 2) return false;
+        retries++;
+        Xp.emergencyOff(); // never wait the retry pause with the farm still running
+        retryWait = Tuning.jit(60);
+        Xp.resume();
+        AutoEnchanter.LOGGER.warn("XP trip failed ({}), trying again", Xp.error());
+        if (textDisplay != null) showText("Getting XP: trying again...", Colors.YELLOW);
+        return true;
     }
 
     public static void autoStart() {
@@ -462,6 +520,7 @@ public class Worker {
         ScreenHandler handler = player.currentScreenHandler;
 
         if (state == State.CALCULATE) {
+            if (search == null) { cancel(); return; }
             if (search.working()) {
                 current = search.peek();
                 return;
@@ -471,9 +530,10 @@ public class Worker {
             enchantCost = search.getMinCost();
 
             if (m == null) {
+                boolean wasAuto = auto;
                 cancel();
                 showText("Couldn't find a tree", Colors.RED);
-                if (!(client.currentScreen instanceof AnvilScreen)) {
+                if (wasAuto || !(client.currentScreen instanceof AnvilScreen)) {
                     player.sendMessage(Text.literal("Couldn't find a tree").formatted(Formatting.RED), false);
                 }
                 return;
@@ -494,8 +554,10 @@ public class Worker {
             }
 
         } else if (state == State.SHULK) {
+            if (retryWait > 0) { retryWait--; return; }
             Shulk.Result r = Shulk.tick(client);
             if (r == Shulk.Result.DONE) {
+                retries = 0;
                 state = State.UNSET;
                 autoDelay = Tuning.jit(Tuning.AFTER_SHULK_DELAY);
             } else if (r == Shulk.Result.NONE) {
@@ -503,20 +565,24 @@ public class Worker {
                 cancel();
                 player.sendMessage(Text.literal("No more plain armor in the shulker boxes").formatted(Formatting.GREEN), false);
             } else if (r == Shulk.Result.FAIL) {
+                if (retryShulk()) return;
                 summary("Stopped");
                 cancel();
                 player.sendMessage(Text.literal(Shulk.error()).formatted(Formatting.RED), false);
             }
 
         } else if (state == State.XP) {
+            if (retryWait > 0) { retryWait--; return; }
             Xp.Result r = Xp.tick(client);
             if (r == Xp.Result.DONE) {
+                retries = 0;
                 state = afterXp;
                 afterXp = State.EXEC;
                 sopid = 0;
                 timer = 0;
                 if (state == State.EXEC) showText("Enchanting, please don't use the mouse...", Colors.GREEN);
             } else if (r == Xp.Result.FAIL) {
+                if (retryXp()) return;
                 cancel();
                 player.sendMessage(Text.literal(Xp.error()).formatted(Formatting.RED), false);
             }
@@ -528,13 +594,15 @@ public class Worker {
                 return;
             }
             noScreen = 0;
+            if (operations == null || opid < 0 || opid >= operations.size()) { cancel(); return; }
 
             if (timer < gate) {
                 timer++;
                 return;
             }
             timer = 0;
-            gate = Tuning.jit(Tuning.ANVIL_STEP_TICKS);
+            gate = Tuning.cadence(Tuning.ANVIL_STEP_TICKS);
+            waitTicks++;
 
             AnvilItem current = operations.get(opid);
             int cost = current.result().cost() - current.sacrifice().cost() - current.target().cost();
@@ -558,38 +626,46 @@ public class Worker {
                 EnchantedItem item = current.target();
                 if (item.matches(handler.getSlot(0).getStack())) {
                     sopid = 1;
+                    waitTicks = 0;
                     return;
                 }
                 int slot = IntStream.range(3, handler.getStacks().size()).boxed().filter(i -> item.matches(handler.getSlot(i).getStack())).findFirst().orElse(-1);
-                if (slot == -1) return;
+                if (slot == -1) { notFound(player, "the armor piece for this step is not in the inventory"); return; }
+                waitTicks = 0;
                 manager.clickSlot(handler.syncId, slot, 0, SlotActionType.QUICK_MOVE, player);
 
             } else if (sopid == 1) {
                 EnchantedItem item = current.sacrifice();
                 if (item.matches(handler.getSlot(1).getStack())) {
                     sopid = 2;
+                    waitTicks = 0;
                     return;
                 }
                 int slot = IntStream.range(3, handler.getStacks().size()).boxed().filter(i -> item.matches(handler.getSlot(i).getStack())).findFirst().orElse(-1);
-                if (slot == -1) return;
+                if (slot == -1) { notFound(player, "the book for this step is not in the inventory"); return; }
+                waitTicks = 0;
                 manager.clickSlot(handler.syncId, slot, 0, SlotActionType.QUICK_MOVE, player);
 
             } else if (sopid == 2) {
                 EnchantedItem item = current.result();
                 if (!item.matches(handler.getSlot(2).getStack())) {
+                    notFound(player, "the anvil did not produce the expected result");
                     return;
                 }
+                waitTicks = 0;
                 manager.clickSlot(handler.syncId, 2, 0, SlotActionType.QUICK_MOVE, player);
 
-                timer = -Tuning.jit(Tuning.ANVIL_AFTER_OP_TICKS);
+                timer = -Tuning.cadence(Tuning.ANVIL_AFTER_OP_TICKS);
                 opid++;
                 sopid = 0;
+                waitTicks = 0;
                 if (opid == operations.size()) {
                     boolean wasAuto = auto;
                     cancel();
                     showText("Done", Colors.GREEN);
                     if (wasAuto) {
                         auto = true;
+                        retries = 0;
                         donePieces++;
                         autoDelay = Tuning.jit(Tuning.AFTER_PIECE_DELAY) + paceExtraTicks();
                     }
@@ -602,15 +678,30 @@ public class Worker {
     private static int sopid = 0;
     private static int timer = 0;
     private static int gate = 2;
+    private static int waitTicks = 0; // gated steps a slot has been waiting for its item
+
+    /** A step of the anvil work cannot find its item: give the inventory a moment to update, then stop with a clear reason. */
+    private static void notFound(ClientPlayerEntity player, String what) {
+        if (waitTicks <= 24) return;
+        waitTicks = 0;
+        if (auto) {
+            summary("Stopped");
+            cancel();
+            player.sendMessage(Text.literal("Auto set stopped: " + what).formatted(Formatting.RED), false);
+        } else {
+            showText(what, Colors.RED);
+        }
+    }
 
 
     private static void showText(String text, int color) {
+        if (textDisplay == null) return; // no anvil screen open: nothing to write on
         textDisplay.setMessage(Text.literal(text).setStyle(Style.EMPTY.withColor(color)));
         textDisplay.visible = true;
     }
 
     private static void hideText() {
-        textDisplay.visible = false;
+        if (textDisplay != null) textDisplay.visible = false;
     }
 
     public static Shape getShape() {
@@ -620,7 +711,7 @@ public class Worker {
 
     public static double getProgress() {
         if (state != State.CALCULATE) return -1;
-        if (current == null) return 0;
+        if (current == null || current.total() <= 0) return 0;
         return (double) current.index() / current.total();
     }
 
