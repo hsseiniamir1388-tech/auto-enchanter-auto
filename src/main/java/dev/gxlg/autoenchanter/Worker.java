@@ -317,6 +317,7 @@ public class Worker {
     private static void autoStartInner() {
         auto = true;
         fetched = false;
+        AutoEnchanter.armInputWatch(); // keys already held now (walking to the station, alt-tab) must not stop us
         MinecraftClient mc = MinecraftClient.getInstance();
         anvilPos = null;
         noScreen = 0;
@@ -665,6 +666,7 @@ public class Worker {
                     showText("Done", Colors.GREEN);
                     if (wasAuto) {
                         auto = true;
+                        AutoEnchanter.armInputWatch();
                         retries = 0;
                         donePieces++;
                         autoDelay = Tuning.jit(Tuning.AFTER_PIECE_DELAY) + paceExtraTicks();

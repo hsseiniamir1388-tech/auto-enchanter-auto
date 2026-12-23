@@ -33,18 +33,41 @@ public class AutoEnchanter implements ClientModInitializer {
 			GLFW.GLFW_KEY_E, GLFW.GLFW_KEY_Q
 	};
 
-	/** True when the player really touches the keyboard or mouse (the walks of the mod only change the game keys, not this). */
+	// A key or mouse button that is already down when Auto set starts is not a takeover: it may be held from walking to the
+	// station, or stuck after alt-tab. Only a fresh press after that counts.
+	private static final boolean[] keyWasDown = new boolean[INPUT_KEYS.length];
+	private static boolean mouseWasDown = false;
+
+	/** Remember what is already held right now, so only new presses stop the run. */
+	public static void armInputWatch() {
+		MinecraftClient c = MinecraftClient.getInstance();
+		if (c.getWindow() == null) return;
+		long h = c.getWindow().getHandle();
+		for (int i = 0; i < INPUT_KEYS.length; i++) keyWasDown[i] = GLFW.glfwGetKey(h, INPUT_KEYS[i]) == GLFW.GLFW_PRESS;
+		mouseWasDown = GLFW.glfwGetMouseButton(h, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS
+				|| GLFW.glfwGetMouseButton(h, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
+	}
+
+	/** True when the player really takes over (the walks of the mod only change the game keys, never the real keyboard state). */
 	public static boolean userInput() {
 		MinecraftClient c = MinecraftClient.getInstance();
 		if (c.getWindow() == null) return false;
 		if (c.currentScreen instanceof net.minecraft.client.gui.screen.ChatScreen) return false; // typing in chat is not taking over
 		long h = c.getWindow().getHandle();
-		for (int k : INPUT_KEYS) if (GLFW.glfwGetKey(h, k) == GLFW.GLFW_PRESS) return true;
-		if (c.currentScreen == null) {
-			return GLFW.glfwGetMouseButton(h, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS
-					|| GLFW.glfwGetMouseButton(h, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
+		if (c.currentScreen != null) {
+			// A screen is open: typing in the anvil name box or pressing E to close a window is not a takeover.
+			// Only Esc (backing out of the anvil) stops the run; End / Numpad 6 and the Cancel button always work.
+			return GLFW.glfwGetKey(h, GLFW.GLFW_KEY_ESCAPE) == GLFW.GLFW_PRESS;
 		}
-		return false;
+		for (int i = 0; i < INPUT_KEYS.length; i++) {
+			boolean down = GLFW.glfwGetKey(h, INPUT_KEYS[i]) == GLFW.GLFW_PRESS;
+			if (!down) keyWasDown[i] = false; // released: the next press counts again
+			else if (!keyWasDown[i]) return true; // a fresh press while the bot works
+		}
+		boolean mouse = GLFW.glfwGetMouseButton(h, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS
+				|| GLFW.glfwGetMouseButton(h, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
+		if (!mouse) { mouseWasDown = false; return false; }
+		return !mouseWasDown;
 	}
 
 	@Override
