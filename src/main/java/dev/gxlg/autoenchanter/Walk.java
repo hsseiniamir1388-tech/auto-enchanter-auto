@@ -91,6 +91,8 @@ public final class Walk {
     }
 
     private static double failedX = Double.NaN, failedZ = Double.NaN, failedReach = 0;
+    private static long failedAt = 0; // a goal that had no way is only remembered for a few seconds (the way may open up)
+    private static final long FAILED_MEMORY_MS = 8000;
     private static int yieldTicks = 0;
 
     /** Someone stands right in front of the next step: wait a moment, push through only if they stay put. */
@@ -111,7 +113,7 @@ public final class Walk {
 
     /** One tick of walking toward (x, z), close enough to use the block there (reach = horizontal distance). */
     static boolean step(MinecraftClient c, ClientPlayerEntity p, double x, double z, double reach) {
-        if (failedX == x && failedZ == z && failedReach == reach) { // already known to be out of reach
+        if (failedX == x && failedZ == z && failedReach == reach && System.currentTimeMillis() - failedAt < FAILED_MEMORY_MS) { // known to be out of reach
             c.options.forwardKey.setPressed(false);
             return false;
         }
@@ -125,17 +127,46 @@ public final class Walk {
         Nav.plan(c, p, x, z, reach);
         if (!Nav.active()) {
             if (Math.hypot(x - p.getX(), z - p.getZ()) <= reach + 0.5) { release(c); return true; } // already standing close enough
-            // no way found: remember it, so the search is not repeated every tick
-            failedX = x; failedZ = z; failedReach = reach;
+            // no way found: remember it for a few seconds, so the search is not repeated every tick
+            failedX = x; failedZ = z; failedReach = reach; failedAt = System.currentTimeMillis();
             return false;
         }
         return follow(c, p);
     }
 
+    /** Can the player walk straight to a floor spot on the same level: solid floor all the way, nothing in the way? */
+    private static boolean clearLine(MinecraftClient c, ClientPlayerEntity p, BlockPos wp) {
+        double dx = wp.getX() + 0.5 - p.getX(), dz = wp.getZ() + 0.5 - p.getZ();
+        double d = Math.hypot(dx, dz);
+        int steps = Math.max(1, (int) Math.ceil(d / 0.25));
+        for (int i = 1; i <= steps; i++) {
+            double t = i / (double) steps;
+            int bx = (int) Math.floor(p.getX() + dx * t), bz = (int) Math.floor(p.getZ() + dz * t);
+            if (empty(c, new BlockPos(bx, wp.getY() - 1, bz))) return false; // gap, ledge or higher step on the way
+        }
+        for (int i = 0; i <= steps; i++) {
+            double t = i / (double) steps;
+            int bx = (int) Math.floor(p.getX() + dx * t), bz = (int) Math.floor(p.getZ() + dz * t);
+            if (!empty(c, new BlockPos(bx, wp.getY(), bz)) || !empty(c, new BlockPos(bx, wp.getY() + 1, bz))) return false; // wall
+        }
+        return true;
+    }
+
     /** Walks the row of spots found by Nav, hopping up when the next spot is a block higher. */
     private static boolean follow(MinecraftClient c, ClientPlayerEntity p) {
+        // Like a person, cut the corner: when the spot after the next one can be walked to in a straight line on the
+        // same level, skip the one in between instead of turning at every block center.
+        for (int skips = 0; skips < 3 && Nav.active(); skips++) {
+            BlockPos cur = Nav.current();
+            BlockPos nxt = Nav.ahead(1);
+            if (cur == null || nxt == null || nxt.getY() != cur.getY()) break;
+            if (Math.abs(p.getY() - cur.getY()) > 0.6) break; // hopping up: keep the careful way
+            if (!clearLine(c, p, nxt)) break;
+            Nav.next();
+        }
         BlockPos wp = Nav.current();
-        if (wp == null || Nav.stuck(p)) { stop(); return false; }
+        if (wp == null) { release(c); return true; } // the last spot was skipped to: the path is done
+        if (Nav.stuck(p)) { stop(); return false; }
         double wx = wp.getX() + 0.5, wz = wp.getZ() + 0.5;
         double dx = wx - p.getX(), dz = wz - p.getZ();
         double d = Math.hypot(dx, dz);
@@ -150,7 +181,7 @@ public final class Walk {
         boolean go = facing && !someoneAhead(c, p, dx, dz);
         boolean up = wp.getY() > p.getY() + 0.45;
         c.options.forwardKey.setPressed(go);
-        c.options.jumpKey.setPressed(up && go && d < 1.5);
+        c.options.jumpKey.setPressed(up && go && d < 2.0); // start hopping early and keep holding until on top
         return true;
     }
 
@@ -174,6 +205,12 @@ public final class Walk {
         double nx = p.getX() + dx / Math.max(d, 0.01) * 0.6, nz = p.getZ() + dz / Math.max(d, 0.01) * 0.6;
         BlockPos under = BlockPos.ofFloored(nx, p.getY() - 0.5, nz);
         if (facing && empty(c, under) && empty(c, under.down())) { release(c); return false; }
+        // something right in the way (a one-block step like a shulker box, or a wall): do not push against it,
+        // hand over to the pathfinder at once so it can hop up or walk around instead of waiting for the timeout
+        if (facing) {
+            BlockPos feet = BlockPos.ofFloored(p.getX() + dx / Math.max(d, 0.01) * 0.45, p.getY() + 0.1, p.getZ() + dz / Math.max(d, 0.01) * 0.45);
+            if (!empty(c, feet)) { release(c); return false; }
+        }
 
         c.options.forwardKey.setPressed(facing && !someoneAhead(c, p, dx, dz));
         return true;

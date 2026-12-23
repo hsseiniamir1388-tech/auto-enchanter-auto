@@ -18,7 +18,7 @@ import java.util.PriorityQueue;
 final class Nav {
     private Nav() {}
 
-    private static final int MAX_NODES = 400; // how many spots the search may look at
+    private static final int MAX_NODES = 700; // how many spots the search may look at
     private static final int RADIUS = 10;     // how far from the player it may look
     private static final int[][] DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     private static final int[] DROP = {0, 1, -1, -2, -3};
@@ -67,6 +67,11 @@ final class Nav {
         return at < path.size() ? path.get(at) : null;
     }
 
+    /** The spot k steps after the current one; null when the path has no such spot. */
+    static BlockPos ahead(int k) {
+        return at + k < path.size() ? path.get(at + k) : null;
+    }
+
     static void next() {
         at++;
         wpBest = Double.MAX_VALUE;
@@ -80,7 +85,7 @@ final class Nav {
         if (wp == null) return true;
         double d = Math.hypot(wp.getX() + 0.5 - p.getX(), wp.getZ() + 0.5 - p.getZ());
         if (d < wpBest - 0.03) { wpBest = d; wpStuck = 0; }
-        else if (++wpStuck > 50) return true;
+        else if (++wpStuck > 80) return true; // a hop needs a few tries: give it about four seconds
         return false;
     }
 

@@ -44,11 +44,78 @@ public final class Shulk {
     private static int want = 0; // index in AutoSet.KINDS: the armor kind being worked on
     private static final Map<BlockPos, Set<String>> known = new HashMap<>(); // armor kinds (usable pieces) seen per box
     private static final Map<BlockPos, Set<String>> seenBooks = new HashMap<>(); // recipe book specs seen per box
+    private static final Map<BlockPos, Set<String>> heldKinds = new HashMap<>(); // every armor kind in a box (finished ones too)
+    private static final Map<BlockPos, Integer> freeSlots = new HashMap<>(); // free slots seen in a box
+    private static boolean memoryLoaded = false;
+    private static final Map<BlockPos, Integer> attempts = new HashMap<>(); // walk failures per box in this run
+
+    /** What earlier runs learned about the boxes (config/auto-enchanter-boxes.txt), so it goes straight to the right one. */
+    private static void loadMemory() {
+        if (memoryLoaded) return;
+        memoryLoaded = true;
+        try {
+            java.nio.file.Path f = memFile();
+            if (!java.nio.file.Files.exists(f)) return;
+            for (String line : java.nio.file.Files.readAllLines(f)) {
+                String[] w = line.split("\\|", -1);
+                if (w.length < 5) continue;
+                String[] p = w[0].trim().split("\\s+");
+                if (p.length != 3) continue;
+                BlockPos pos = new BlockPos(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+                freeSlots.put(pos, Integer.parseInt(w[1].trim()));
+                known.put(pos, splitSet(w[2]));
+                heldKinds.put(pos, splitSet(w[3]));
+                seenBooks.put(pos, splitSet(w[4]));
+            }
+        } catch (Exception e) {
+            AutoEnchanter.LOGGER.warn("Could not read the shulker notes, starting fresh: {}", e.toString());
+        }
+    }
+
+    private static java.nio.file.Path memFile() {
+        return net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("auto-enchanter-boxes.txt");
+    }
+
+    private static Set<String> splitSet(String s) {
+        Set<String> out = new HashSet<>();
+        for (String part : s.trim().split(",")) if (!part.isEmpty()) out.add(part);
+        return out;
+    }
+
+    private static String join(Set<String> s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String v : s) { if (sb.length() > 0) sb.append(','); sb.append(v); }
+        return sb.toString();
+    }
+
+    /** Write down what is known about the boxes of this station (also used next session). */
+    private static void saveMemory() {
+        MinecraftClient c = MinecraftClient.getInstance();
+        if (c.player == null) return;
+        try {
+            java.nio.file.Path f = memFile();
+            java.nio.file.Files.createDirectories(f.getParent());
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<BlockPos, Integer> e : freeSlots.entrySet()) {
+                BlockPos pos = e.getKey();
+                if (pos.getSquaredDistance(c.player.getBlockPos()) > 48 * 48) continue; // only this station
+                sb.append(pos.getX()).append(' ').append(pos.getY()).append(' ').append(pos.getZ())
+                  .append(" | ").append(e.getValue())
+                  .append(" | ").append(join(known.get(pos)))
+                  .append(" | ").append(join(heldKinds.get(pos)))
+                  .append(" | ").append(join(seenBooks.get(pos))).append('\n');
+            }
+            java.nio.file.Files.writeString(f, sb.toString());
+        } catch (Exception ignored) {
+            // only a cache: the next run just looks into the boxes again
+        }
+    }
 
     static void newRun() {
         want = 0;
-        known.clear();
-        seenBooks.clear();
+        loadMemory(); // remembered boxes are kept; boxes not looked into this run are re-checked when nothing matches
+        attempts.clear();
     }
     private static List<BlockPos> all = new ArrayList<>();
     private static ArrayDeque<BlockPos> queue = new ArrayDeque<>();
@@ -158,13 +225,34 @@ public final class Shulk {
         cool = Tuning.cadence(Tuning.SHULK_CLICK_TICKS);
     }
 
-    /** Is it worth opening this box now? Saves a lot of time when there are many boxes. */
+    /** Is it worth opening this box now? Known boxes are skipped when they cannot help, so it goes straight to the right box. */
     private static boolean relevant(MinecraftClient c, ClientPlayerEntity p, BlockPos pos) {
-        Set<String> kinds = known.get(pos); // null = never opened in this run
+        Set<String> kinds = known.get(pos); // null = never looked into
         Set<String> books = seenBooks.get(pos);
+        Integer fr = freeSlots.get(pos);
+        if (fr != null && fr <= 0) return false; // known full
         DyeColor col = colorOf(c, pos);
         boolean plain = col == null || !Config.STRICT_COLORS; // with strictColors off, boxes are judged only by content
-        if (depositing) return plain;
+        if (depositing) {
+            boolean uncolored = col == null;
+            boolean output = hasPlain(c); // an uncolored box is around: that is the box for finished armor
+            if (output && !uncolored && pass == 0) return false; // go to the uncolored box first, even if it stands further away
+            if (!output && !plain) return false;
+            if (output && uncolored) return true; // the uncolored box: any room in it is used
+            Set<String> held = heldKinds.get(pos);
+            boolean knownBox = held != null || books != null;
+            if (!knownBox) return true; // never looked into: might be the right one
+            for (int i = 0; i < 36; i++) { // books that were left over go back to a box that holds that book
+                ItemStack st = p.getInventory().getStack(i);
+                String spec = AutoSet.bookSpec(st);
+                if (spec != null && books != null && books.contains(spec)) return true;
+            }
+            for (int i = 0; i < 36; i++) { // without an uncolored box: the box that already holds that kind of armor
+                ItemStack st = p.getInventory().getStack(i);
+                if (finished(st) && held != null && held.contains(AutoSet.kindOf(st))) return true;
+            }
+            return pass > 0; // second round: any box that may have room
+        }
         if (kind == null) return plain && (kinds == null || kinds.contains(AutoSet.KINDS[want]));
         if (plain && have(p, null) < n && (kinds == null || kinds.contains(kind))) return true;
         for (String s : AutoSet.recipe(kind)) {
@@ -173,6 +261,26 @@ public final class Shulk {
             if (have(p, s) < n && (books == null || books.contains(s))) return true;
         }
         return false;
+    }
+
+    /** Is there an uncolored shulker box around? That is where finished armor is put; known boxes are trusted, not re-checked. */
+    private static boolean hasPlain(MinecraftClient c) {
+        for (BlockPos b : all) if (colorOf(c, b) == null) return true;
+        return false;
+    }
+
+    /** Nothing matched what is remembered: only boxes that were never looked into get a first look. */
+    private static boolean recheckUnknown(MinecraftClient c) {
+        boolean any = false;
+        for (BlockPos pos : all) {
+            if (known.containsKey(pos) || seenBooks.containsKey(pos)) continue; // notes exist: trust them, do not open it again
+            DyeColor col = colorOf(c, pos);
+            boolean plain = col == null || !Config.STRICT_COLORS;
+            if (!plain) { known.put(pos, new HashSet<>()); continue; } // with strictColors a coloured box never matters
+            any = true;
+        }
+        if (any) { queue = new ArrayDeque<>(all); pass = 0; }
+        return any;
     }
 
     public static Result tick(MinecraftClient c) {
@@ -200,6 +308,7 @@ public final class Shulk {
                 BlockPos pos = queue.poll();
                 while (pos != null && !relevant(c, p, pos)) pos = queue.poll();
                 if (pos == null) {
+                    if (recheckUnknown(c)) return Result.RUN; // restocked box? look inside the ones not opened yet
                     if (depositing) {
                         // no box of the same armor kind has room: second round, any box with a free slot
                         if (pass++ == 0) { queue = new ArrayDeque<>(all); return Result.RUN; }
@@ -231,7 +340,10 @@ public final class Shulk {
                     if (r2 < 0.3) { all.remove(pos); return Result.RUN; } // too far above or below to ever use from here
                     double reach = Math.max(0.35, Math.sqrt(r2) - 0.45);
                     if (Walk.step(c, p, pos.getX() + 0.5, pos.getZ() + 0.5, reach)) { queue.addFirst(pos); return Result.RUN; }
-                    all.remove(pos); // no walkable way to it: leave this box out instead of trying it forever
+                    // no way right now: try it again after the other boxes (a second time is often enough after a hop or a short wait)
+                    int tries = attempts.merge(pos, 1, Integer::sum);
+                    all.remove(pos);
+                    if (tries < 2) all.add(pos); // the next queue is built from all, so it comes last
                     return Result.RUN;
                 }
                 Walk.stop();
@@ -277,18 +389,21 @@ public final class Shulk {
                 }
                 known.put(curBox, usable);
                 seenBooks.put(curBox, boxBooks);
+                heldKinds.put(curBox, boxKinds);
+                freeSlots.put(curBox, boxFree);
                 if (depositing) {
-                    if (plain && boxFree > 0) {
-                        // finished pieces go into the box that already holds that kind of armor; any box with room in the second round
-                        for (int i = 27; i < h.slots.size(); i++) {
-                            ItemStack st = h.getSlot(i).getStack();
-                            if (finished(st) && (pass > 0 || boxKinds.contains(AutoSet.kindOf(st)))) { click(c, p, h, i); return Result.RUN; }
-                        }
+                    boolean outputBox = curColor == null; // the uncolored box is the finished-armor box
+                    if (boxFree > 0 && (outputBox || plain || pass > 0)) {
                         // books left over from earlier pieces go back into a box that holds that book, or any box with room
                         for (int i = 27; i < h.slots.size(); i++) {
                             ItemStack st = h.getSlot(i).getStack();
                             String spec = AutoSet.bookSpec(st);
-                            if (spec != null && (pass > 0 || boxBooks.contains(spec))) { click(c, p, h, i); return Result.RUN; }
+                            if (spec != null && (boxBooks.contains(spec) || pass > 0)) { click(c, p, h, i); return Result.RUN; }
+                        }
+                        // finished armor goes into the uncolored box; without one, into a box that already holds that kind
+                        for (int i = 27; i < h.slots.size(); i++) {
+                            ItemStack st = h.getSlot(i).getStack();
+                            if (finished(st) && (outputBox || pass > 0 || boxKinds.contains(AutoSet.kindOf(st)))) { click(c, p, h, i); return Result.RUN; }
                         }
                     }
                 } else {
@@ -321,6 +436,7 @@ public final class Shulk {
                         }
                     }
                 }
+                saveMemory(); // this box is done: its final content and free slots are written down
                 p.closeHandledScreen();
                 phase = P.WAIT_CLOSE;
             }
