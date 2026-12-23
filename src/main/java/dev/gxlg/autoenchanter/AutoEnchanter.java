@@ -37,6 +37,7 @@ public class AutoEnchanter implements ClientModInitializer {
 	public static boolean userInput() {
 		MinecraftClient c = MinecraftClient.getInstance();
 		if (c.getWindow() == null) return false;
+		if (c.currentScreen instanceof net.minecraft.client.gui.screen.ChatScreen) return false; // typing in chat is not taking over
 		long h = c.getWindow().getHandle();
 		for (int k : INPUT_KEYS) if (GLFW.glfwGetKey(h, k) == GLFW.GLFW_PRESS) return true;
 		if (c.currentScreen == null) {

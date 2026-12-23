@@ -41,6 +41,7 @@ public final class Tuning {
 
     // XP lever
     public static final int LEVER_RETRY_TICKS = 16;     // wait for the server before clicking again
+    public static final int BOTTLE_THROW_TICKS = 5;     // between two Bottles o' Enchanting (about a quarter second)
     public static final int XP_LOOKAHEAD_OPS = 2;
     public static final int XP_MAX_LEVEL = 50;
     public static final int XP_CLOSE_TICKS = 3;         // was 8

@@ -6,7 +6,9 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.AnvilScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.ExperienceOrbEntity;
+import net.minecraft.item.Items;
 import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
@@ -52,7 +54,35 @@ public final class Xp {
 
     public enum Result { RUN, DONE, FAIL }
 
-    private enum P { CLOSE, LEVER_ON, COLLECT, LEVER_OFF, ABSORB, OPEN_ANVIL, WAIT_ANVIL }
+    private enum P { CLOSE, BOTTLES, LEVER_ON, COLLECT, LEVER_OFF, ABSORB, OPEN_ANVIL, WAIT_ANVIL }
+
+    private static int restoreSlot = -1; // hotbar slot the player had in hand before the bottles were used
+
+    /** Hotbar index (0-8) holding a Bottle o' Enchanting, or -1. */
+    private static int bottleHotbar(ClientPlayerEntity p) {
+        for (int i = 0; i < 9; i++) if (p.getInventory().getStack(i).isOf(Items.EXPERIENCE_BOTTLE)) return i;
+        return -1;
+    }
+
+    /** Inventory index (9-35) of a Bottle o' Enchanting outside the hotbar, or -1. */
+    private static int bottleBag(ClientPlayerEntity p) {
+        for (int i = 9; i < 36; i++) if (p.getInventory().getStack(i).isOf(Items.EXPERIENCE_BOTTLE)) return i;
+        return -1;
+    }
+
+    private static boolean hasBottles(ClientPlayerEntity p) {
+        return bottleHotbar(p) >= 0 || bottleBag(p) >= 0;
+    }
+
+    private static int emptyHotbar(ClientPlayerEntity p) {
+        for (int i = 0; i < 9; i++) if (p.getInventory().getStack(i).isEmpty()) return i;
+        return 0;
+    }
+
+    private static void leaveBottles(ClientPlayerEntity p) {
+        if (restoreSlot >= 0) p.getInventory().selectedSlot = restoreSlot;
+        restoreSlot = -1;
+    }
 
     private static P phase = P.CLOSE;
     private static int target, t, anvilTries, offTries;
@@ -208,7 +238,37 @@ public final class Xp {
         switch (phase) {
             case CLOSE -> {
                 if (c.currentScreen != null) p.closeHandledScreen();
-                if (++t >= Tuning.jit(Tuning.XP_CLOSE_TICKS)) { phase = reopenOnly ? P.OPEN_ANVIL : P.LEVER_ON; t = 0; }
+                if (++t >= Tuning.jit(Tuning.XP_CLOSE_TICKS)) {
+                    phase = reopenOnly ? P.OPEN_ANVIL : hasBottles(p) ? P.BOTTLES : P.LEVER_ON;
+                    t = 0;
+                }
+            }
+            case BOTTLES -> {
+                // Bottles o' Enchanting in the inventory: throw them right here, no walking to the lever needed
+                if (c.currentScreen != null || p.currentScreenHandler != p.playerScreenHandler) { t = 0; return Result.RUN; } // wait until the anvil is fully closed
+                if (restoreSlot < 0) restoreSlot = p.getInventory().selectedSlot;
+                if (have(p) + orbs(c, p, false) >= points(target) + 2) { leaveBottles(p); phase = P.ABSORB; t = 0; return Result.RUN; }
+                int hot = bottleHotbar(p);
+                if (hot < 0) {
+                    int bag = bottleBag(p);
+                    if (bag < 0) { // nothing left: the lever has to do the rest
+                        leaveBottles(p);
+                        if (find(c, p, true) == null) return fail("XP: ran out of Bottles o' Enchanting and there is no lever within reach");
+                        phase = P.LEVER_ON;
+                        t = 0;
+                        return Result.RUN;
+                    }
+                    if (t > 0) { t--; return Result.RUN; }
+                    c.interactionManager.clickSlot(p.currentScreenHandler.syncId, bag, emptyHotbar(p), SlotActionType.SWAP, p); // pull a stack into the hotbar
+                    t = 3;
+                    return Result.RUN;
+                }
+                if (t > 0) { t--; return Result.RUN; }
+                if (p.getInventory().selectedSlot != hot) { p.getInventory().selectedSlot = hot; t = 1; return Result.RUN; }
+                c.interactionManager.interactItem(p, Hand.MAIN_HAND);
+                p.swingHand(Hand.MAIN_HAND);
+                t = Tuning.cadence(Tuning.BOTTLE_THROW_TICKS);
+                return Result.RUN;
             }
             case LEVER_ON -> {
                 lever = find(c, p, true);
@@ -261,7 +321,7 @@ public final class Xp {
                 if (none && p.experienceLevel >= target) { phase = P.OPEN_ANVIL; t = 0; }
                 else if (none && t > 20 || t > 200) {
                     if (p.experienceLevel >= target) { phase = P.OPEN_ANVIL; t = 0; }
-                    else { phase = P.LEVER_ON; t = 0; } // still short: run the lever again
+                    else { phase = hasBottles(p) ? P.BOTTLES : P.LEVER_ON; t = 0; } // still short: bottles first, then the lever
                 }
             }
             case OPEN_ANVIL -> {
